@@ -1,0 +1,9 @@
+{
+  "capture_end_us": 1000,
+  "threshold_us": 50,
+  "events": [
+    {"type": "pause", "time_us": 100, "causer": "Q2", "paused": "Q1", "duration_us": 900},
+    {"type": "pause", "time_us": 100, "causer": "Q3", "paused": "Q2", "duration_us": 900},
+    {"type": "pause", "time_us": 100, "causer": "Q1", "paused": "Q3", "duration_us": 900}
+  ]
+}

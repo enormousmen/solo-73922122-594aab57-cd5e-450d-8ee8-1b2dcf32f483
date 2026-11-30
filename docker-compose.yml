@@ -1,0 +1,8 @@
+services:
+  pfc-deadlock-diagnoser:
+    build: .
+    image: pfc-deadlock-diagnoser:1.0.0
+    container_name: pfc-deadlock-diagnoser
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
