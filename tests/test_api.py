@@ -153,3 +153,33 @@ def test_zero_duration_release_end_to_end():
     assert body["status"] == "deadlock_alert"
     # 环在 20..80 之间不存在，重建后从 80 起算 => 130
     assert body["alert_time_us"] == 130
+
+
+def test_long_acyclic_chain_example_returns_insufficient():
+    import json
+    from pathlib import Path
+
+    payload = json.loads(
+        (Path(__file__).resolve().parent.parent / "examples" / "long_acyclic_chain.json").read_text()
+    )
+    r = client.post("/diagnose", json=payload)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "insufficient_evidence"
+    assert body["alert_time_us"] is None
+    assert body["cycle"] is None
+
+
+def test_overlapping_cycles_example_returns_earliest_lexicographic():
+    import json
+    from pathlib import Path
+
+    payload = json.loads(
+        (Path(__file__).resolve().parent.parent / "examples" / "overlapping_cycles.json").read_text()
+    )
+    r = client.post("/diagnose", json=payload)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "deadlock_alert"
+    assert body["alert_time_us"] == 150
+    assert body["cycle"] == ["Q1", "Q2", "Q3"]

@@ -187,6 +187,108 @@ class TestPauseRefresh:
         assert out["alert_time_us"] == 30
 
 
+class TestScaleAndNoExhaustion:
+    def test_long_acyclic_chain_returns_insufficient_without_recursion(self):
+        # 2000 个队列的单向长链（Q0 等 Q1 ... Q1999），无环：不得递归溢出
+        recs = [
+            P(0, i, f"Q{i+1}", f"Q{i}", 100_000) for i in range(1999)
+        ]
+        out = run(recs, end=100_000, threshold=50)
+        assert out["status"] == "insufficient_evidence"
+        assert out["alert_time_us"] is None
+
+    def test_2000_queues_10000_records_acyclic_capture(self):
+        random.seed(2026)
+        n = 2000
+        recs = [P(0, i, f"Q{i+1}", f"Q{i}", 900_000) for i in range(n - 1)]
+        seq = len(recs)
+        while seq < 10_000:
+            i = random.randrange(n - 1)
+            t = random.randrange(0, 2_000_001)
+            r = random.random()
+            if r < 0.55:
+                recs.append(P(t, seq, f"Q{i+1}", f"Q{i}", random.randrange(1, 600_000)))
+            elif r < 0.85:
+                recs.append(F(t, seq, f"Q{i}"))
+            else:
+                recs.append(P(t, seq, f"Q{i+1}", f"Q{i}", 0))
+            seq += 1
+        import time
+
+        start = time.perf_counter()
+        out = run(recs, end=2_000_000, threshold=500)
+        elapsed = time.perf_counter() - start
+        assert out["status"] == "insufficient_evidence"
+        assert elapsed < 10.0, f"无环大抓包回放过慢: {elapsed:.1f}s"
+
+    def test_acyclic_chain_the_whole_capture_is_judged(self):
+        # 所有记录都在早期，抓包尾部静默：仍需在 later tick 正确判定
+        recs = [P(0, i, f"Q{i+1}", f"Q{i}", 1000) for i in range(999)]
+        out = run(recs, end=5_000_000, threshold=500)
+        assert out["status"] == "insufficient_evidence"
+
+    def test_cycle_at_tail_of_long_chain_alerts(self):
+        # 2000 节点长链 + 末端闭环：应形成 2000 节点的环并告警，不能超时
+        recs = [P(0, i, f"Q{i+1}", f"Q{i}", 1000) for i in range(1999)]
+        recs.append(P(0, 1999, "Q0", "Q1999", 1000))
+        out = run(recs, end=1000, threshold=50)
+        assert out["status"] == "deadlock_alert"
+        assert out["alert_time_us"] == 50
+        assert len(out["cycle"]) == 2000
+
+
+class TestOverlappingCycles:
+    def test_overlapping_rings_pick_earliest_and_lexicographic(self):
+        # 两个共享节点的环同刻形成、同刻达标：取队列序列字典序更小者
+        recs = [
+            P(0, 0, "Q2", "Q1", 900),
+            P(0, 1, "Q3", "Q2", 900),
+            P(0, 2, "Q1", "Q3", 900),
+            P(0, 3, "Q4", "Q3", 900),
+            P(0, 4, "Q2", "Q4", 900),
+        ]
+        out = run(recs, end=1000, threshold=50)
+        assert out["status"] == "deadlock_alert"
+        assert out["alert_time_us"] == 50
+        assert out["cycle"] == ["Q1", "Q2", "Q3"]
+
+    def test_frame_resets_only_rings_containing_queue(self):
+        # 环 A={Q1,Q2} 与环 B={Q2,Q3} 共享 Q2；只有包含 Q2 的环被重计
+        recs = [
+            P(0, 0, "Q2", "Q1", 900),
+            P(0, 1, "Q1", "Q2", 900),
+            P(0, 2, "Q3", "Q2", 900),
+            P(0, 3, "Q2", "Q3", 900),
+            F(100, 4, "Q3"),  # Q3 只在环 B，环 A 不受影响
+        ]
+        out = run(recs, end=1000, threshold=50)
+        assert out["alert_time_us"] == 50
+        assert out["cycle"] == ["Q1", "Q2"]
+
+    def test_later_overlapping_ring_alerts_at_its_own_time(self):
+        # 环 A 早形成，环 B 晚形成 30us；两者最后都达标，返回最早者
+        recs = [
+            P(0, 0, "Q2", "Q1", 900),
+            P(0, 1, "Q1", "Q2", 900),
+            P(30, 2, "Q4", "Q3", 900),
+            P(30, 3, "Q5", "Q4", 900),
+            P(30, 4, "Q3", "Q5", 900),
+        ]
+        out = run(recs, end=1000, threshold=50)
+        assert out["alert_time_us"] == 50
+        assert out["cycle"] == ["Q1", "Q2"]
+
+    def test_frame_after_alert_does_not_erase_evidence(self):
+        recs = [
+            P(0, 0, "Q2", "Q1", 900),
+            P(0, 1, "Q3", "Q2", 900),
+            P(0, 2, "Q1", "Q3", 900),
+            F(500, 3, "Q2"),
+        ]
+        out = run(recs, end=1000, threshold=50)
+        assert out["alert_time_us"] == 50
+
+
 class TestFrameInterrupt:
     def test_frame_resets_cycle_timer(self):
         recs = [
